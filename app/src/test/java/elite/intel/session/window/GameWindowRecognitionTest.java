@@ -1,9 +1,11 @@
 package elite.intel.session.window;
 
+import elite.intel.session.window.GameWindowFocus.State;
 import org.junit.jupiter.api.Test;
 
 import java.util.function.Supplier;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -35,6 +37,31 @@ class GameWindowRecognitionTest {
                 () -> "EliteDangerous6"));
         assertFalse(X11GameWindowFocus.isGameWindow("Wine", "wine", "Elite - Dangerous (CLIENT)",
                 () -> "firefox"));
+    }
+
+    @Test
+    void onX11AnotherWindowIsKnownToBeElsewhere() {
+        assertEquals(State.ELSEWHERE, X11GameWindowFocus.decide(false, false, false));
+        assertEquals(State.GAME, X11GameWindowFocus.decide(true, false, false));
+    }
+
+    @Test
+    void onWaylandTheXwaylandGameStillTellsWhenAnotherWindowHasFocus() {
+        assertEquals(State.ELSEWHERE, X11GameWindowFocus.decide(false, true, true));
+        assertEquals(State.GAME, X11GameWindowFocus.decide(true, true, false));
+    }
+
+    @Test
+    void onWaylandANativeGameLeavesFocusUnknownBecauseXCannotSeeIt() {
+        assertEquals(State.UNKNOWN, X11GameWindowFocus.decide(false, true, false));
+    }
+
+    @Test
+    void aWaylandSessionIsKnownFromEitherVariable() {
+        assertTrue(X11GameWindowFocus.isWaylandSession("x11", "wayland-1"));
+        assertTrue(X11GameWindowFocus.isWaylandSession("wayland", null));
+        assertFalse(X11GameWindowFocus.isWaylandSession("x11", null));
+        assertFalse(X11GameWindowFocus.isWaylandSession(null, " "));
     }
 
     @Test

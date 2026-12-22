@@ -85,6 +85,7 @@ public class DeviceService {
     private final AtomicBoolean mouseAvailable = new AtomicBoolean(false);
     // SDL button mask from the previous tick. Poll thread only.
     private int prevMouseMask;
+    private volatile LinuxEvdevMouse evdevMouse;
     private volatile Thread pollThread;
 
     // Written only from the poll thread; readable from any thread via CopyOnWriteArrayList.
@@ -123,8 +124,8 @@ public class DeviceService {
     public boolean hasEnumerated() { return enumerated.get(); }
 
     /**
-     * Whether mouse buttons are being read. False on a Wayland session or wherever the video subsystem
-     * would not start; a mouse push-to-talk mapping is then inert.
+     * Whether mouse buttons are being read, either through evdev on a Wayland session or SDL's global mouse
+     * state elsewhere. False wherever neither can read them; a mouse push-to-talk mapping is then inert.
      */
     public boolean isMouseAvailable() {
         return mouseAvailable.get();
@@ -211,7 +212,7 @@ public class DeviceService {
                 for (Map.Entry<Integer, Long> entry : openHandles.entrySet()) {
                     pollJoystick(entry.getKey(), entry.getValue());
                 }
-                if (mouseAvailable.get()) {
+                if (mouseAvailable.get() && evdevMouse == null) {
                     pollMouse();
                 }
 
@@ -222,6 +223,9 @@ public class DeviceService {
             Thread.currentThread().interrupt();
         } finally {
             closeAllHandles();
+            LinuxEvdevMouse mouse = evdevMouse;
+            evdevMouse = null;
+            if (mouse != null) mouse.close();
             SDLInit.SDL_Quit();
             available.set(false);
             enumerated.set(false);
@@ -297,6 +301,17 @@ public class DeviceService {
      * controllers are already up and must stay up.
      */
     private void initMouse() {
+        if (IS_LINUX && isWaylandSession()) {
+            LinuxEvdevMouse evdev = new LinuxEvdevMouse();
+            if (evdev.start()) {
+                evdevMouse = evdev;
+                mouseAvailable.set(true);
+                log.info("Mouse buttons readable via Linux evdev (Wayland session)");
+                return;
+            }
+            evdev.close();
+            log.warn("Mouse buttons unavailable via evdev; falling back to SDL global mouse state");
+        }
         if (IS_LINUX) {
             SDLHints.SDL_SetHint(SDLHints.SDL_HINT_VIDEO_DRIVER, X11_DRIVER);
         }
@@ -314,6 +329,13 @@ public class DeviceService {
         prevMouseMask = SDLMouse.SDL_GetGlobalMouseState(null, null);
         mouseAvailable.set(true);
         log.info("Mouse buttons readable via global mouse state (video driver: {})", driver);
+    }
+
+    /** Either environment variable names a Wayland session; the launcher may force XDG_SESSION_TYPE for AWT. */
+    private static boolean isWaylandSession() {
+        String waylandDisplay = System.getenv("WAYLAND_DISPLAY");
+        return (waylandDisplay != null && !waylandDisplay.isBlank())
+                || "wayland".equalsIgnoreCase(System.getenv("XDG_SESSION_TYPE"));
     }
 
     /**

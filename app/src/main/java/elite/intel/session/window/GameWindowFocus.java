@@ -19,11 +19,12 @@ public interface GameWindowFocus extends AutoCloseable {
     enum State {
         /** The game's window has the focus. */
         GAME,
-        /** Something else has it: another program, the desktop, a native Wayland window. */
+        /** Something else has it: another program, the desktop. */
         ELSEWHERE,
         /**
-         * This platform cannot say. Never a reason to hide the HUD or to refuse a command: a HUD that vanishes for
-         * good, or a VEGA that refuses everything on a setup we cannot read, looks broken.
+         * This platform cannot say - including which Wayland window has the focus when the game runs natively on
+         * Wayland. Never a reason to hide the HUD or to refuse a command: a HUD that vanishes for good, or a VEGA
+         * that refuses everything on a setup we cannot read, looks broken.
          */
         UNKNOWN
     }

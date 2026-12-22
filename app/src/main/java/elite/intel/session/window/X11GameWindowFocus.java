@@ -23,9 +23,10 @@ import java.util.function.Supplier;
  * The game has the focus when the window manager's {@code _NET_ACTIVE_WINDOW} is the game's window.
  * <p>
  * Read over an X connection of its own, which reads window properties and nothing else - it never sends input, so
- * it is not the kind of client KWin asks the commander to allow. On a Wayland session it is XWayland's: the game
- * (Proton) and the overlay are X windows there, and when a native Wayland window has the focus the compositor sets
- * the active window to none, which reads here as {@link State#ELSEWHERE}, the right answer.
+ * it is not the kind of client KWin asks the commander to allow. On a Wayland session it is XWayland's: the game is
+ * an X window only when Proton runs it through XWayland. A native Wayland game has no X window and the compositor
+ * cannot tell X clients which Wayland window has the focus, so when no X window is the game's and the game is not
+ * among XWayland's clients, the answer is {@link State#UNKNOWN} rather than a false {@link State#ELSEWHERE}.
  * <p>
  * Which window is the game is FrameShift Command's rule ({@code native/tactical-hud/x11.cpp}), ported as is
  * because it is already tried against Steam, Lutris and the launcher: see {@link #isGameWindow}.
@@ -45,15 +46,25 @@ final class X11GameWindowFocus implements GameWindowFocus {
     private boolean broken;
     /** Closed with the overlay. A poll that was already running when it closed must not open a new connection. */
     private boolean closed;
-    private X11.Atom activeWindow, netWmName, netWmPid, wmClass;
+    private X11.Atom activeWindow, netClientList, netWmName, netWmPid, wmClass;
+
+    private final boolean waylandSession;
 
     private long lastWindow = -1;
-    private boolean lastWasGame;
+    private State lastState = State.UNKNOWN;
     private long lastCheckedAt;
 
     X11GameWindowFocus() {
         this.x11 = loadX11();
         this.broken = x11 == null;
+        this.waylandSession = isWaylandSession(System.getenv("XDG_SESSION_TYPE"),
+                System.getenv("WAYLAND_DISPLAY"));
+    }
+
+    /** Either variable names a Wayland session: the launcher can force {@code XDG_SESSION_TYPE=x11} for AWT. */
+    static boolean isWaylandSession(String sessionType, String waylandDisplay) {
+        return (waylandDisplay != null && !waylandDisplay.isBlank())
+                || "wayland".equalsIgnoreCase(sessionType);
     }
 
     private static X11 loadX11() {
@@ -72,14 +83,44 @@ final class X11GameWindowFocus implements GameWindowFocus {
         Optional<Long> active = readCardinal(x11.XDefaultRootWindow(display), activeWindow, X11.XA_WINDOW);
         if (active.isEmpty()) return State.UNKNOWN;   // a window manager without EWMH: cannot tell
         long window = active.get();
-        if (window == 0) return State.ELSEWHERE;      // the desktop, or a native Wayland window
         long now = System.currentTimeMillis();
         if (window != lastWindow || now - lastCheckedAt > VERDICT_TTL_MS) {
             lastWindow = window;
             lastCheckedAt = now;
-            lastWasGame = isGameWindow(new X11.Window(window));
+            lastState = stateFor(window);
         }
-        return lastWasGame ? State.GAME : State.ELSEWHERE;
+        return lastState;
+    }
+
+    /**
+     * The game wins whenever its X window is the active one. Otherwise, on a Wayland session, X cannot say the
+     * game is unfocused unless the game has an X window of its own: the focused window may be the game running
+     * natively on Wayland. On X11 (and on Wayland with the game in XWayland) another window is known to be
+     * elsewhere.
+     */
+    private State stateFor(long window) {
+        boolean activeIsGame = window != 0 && isGameWindow(new X11.Window(window));
+        boolean gameWindowInX = !activeIsGame && waylandSession && hasGameWindowInX();
+        return decide(activeIsGame, waylandSession, gameWindowInX);
+    }
+
+    static State decide(boolean activeIsGame, boolean waylandSession, boolean gameWindowInX) {
+        if (activeIsGame) return State.GAME;
+        if (waylandSession && !gameWindowInX) return State.UNKNOWN;
+        return State.ELSEWHERE;
+    }
+
+    /** Whether XWayland manages any window recognised as the game's, i.e. the game is not native Wayland. */
+    private boolean hasGameWindowInX() {
+        Optional<Property> list = readProperty(x11.XDefaultRootWindow(display), netClientList,
+                X11.XA_WINDOW, 1024);
+        if (list.isEmpty() || list.get().format() != 32) return false;
+        Property property = list.get();
+        for (int i = 0; i < property.count(); i++) {
+            long id = property.data().getNativeLong(i).longValue() & 0xFFFFFFFFL;
+            if (id != 0 && isGameWindow(new X11.Window(id))) return true;
+        }
+        return false;
     }
 
     private boolean connected() {
@@ -92,6 +133,7 @@ final class X11GameWindowFocus implements GameWindowFocus {
             return false;
         }
         activeWindow = x11.XInternAtom(display, "_NET_ACTIVE_WINDOW", false);
+        netClientList = x11.XInternAtom(display, "_NET_CLIENT_LIST", false);
         netWmName = x11.XInternAtom(display, "_NET_WM_NAME", false);
         netWmPid = x11.XInternAtom(display, "_NET_WM_PID", false);
         wmClass = x11.XInternAtom(display, "WM_CLASS", false);
